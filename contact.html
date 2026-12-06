@@ -149,7 +149,17 @@
                     Our team can follow up using your contact details.
                 </p>
 
-                <form class="contact-form" id="contact-form">
+               <form class="contact-form" name="contact" method="POST"
+      data-netlify="true" netlify-honeypot="bot-field"
+      id="contact-form">
+
+    <input type="hidden" name="form-name" value="contact">
+
+    <p hidden>
+        <label>Don't fill this out:
+            <input name="bot-field">
+        </label>
+    </p>
 
                     <div class="form-row">
 
