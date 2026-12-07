@@ -55,6 +55,28 @@ https://alpha-painting-group.netlify.app
 
 Through this project, I gained practical experience in building a multi-page website, organizing frontend assets, implementing responsive layouts, using Git and GitHub, and deploying a static website.
 
+
+## Website Screenshots
+
+### Homepage
+![Homepage](screenshots/homepage.png)
+
+### About
+![About](screenshots/about.png)
+
+### Projects
+![Projects](screenshots/projects.png)
+
+### Testimonials
+![Testimonials](screenshots/testimonials.png)
+
+### Blog
+![Blog](screenshots/blog.png)
+
+### Contact
+![Contact](screenshots/contact.png)
+
+
 ---
 
 **Developed by:** Shahid Raza  
