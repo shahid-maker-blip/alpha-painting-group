@@ -25,7 +25,7 @@ This project is a business website designed to present company services, showcas
 - HTML5
 - CSS3
 - JavaScript
-- Three.js (scenes rendered in Blender)
+- WebGL (scenes rendered in Blender)
 - Netlify (deployment and form handling)
 - Git and GitHub
 
