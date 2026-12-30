@@ -39,19 +39,21 @@ const PAGES = {
 };
 
 /* ---- pages ---- */
+// Netlify may serve about.html as /about, so pages are matched by name
+const keyOf = path => { const f = path.split('/').pop().replace(/\.html$/, ''); return !f || f === 'index' ? 'home' : PAGES[f] ? f : null; };
 let page = '', S = [], play = null, pos = 0, snap = true;
 $('nav').innerHTML = $('fl').innerHTML = NAV.map(([k, t]) => `<a href="${FILE[k]}">${t}</a>`).join('');
 const measure = () => { const y = scrollY; S = [...$('copy').children].map(e => { const r = e.getBoundingClientRect(); return { s: e.dataset.s, a: +e.dataset.a, b: +e.dataset.b, top: r.top + y, h: r.height }; }); };
 const draft = {};
 function show() {
-  const f = location.pathname.split('/').pop().replace(/\.html$/, ''), k = PAGES[f] ? f : 'home'; if (k === page) return; const first = !page;
+  const k = keyOf(location.pathname) || 'home'; if (k === page) return; const first = !page;
   page = k; play = null; document.title = TITLE[k]; if (!first || !$('copy').children.length) $('copy').innerHTML = PAGES[k](); if (!first) scrollTo(0, 0); snap = true; measure(); $('nav').classList.remove('open'); $('menu').setAttribute('aria-expanded', 'false'); $('menu').textContent = 'Menu';
   document.querySelectorAll('#nav a').forEach(a => a.getAttribute('href') === FILE[k] ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
   if (k === 'contact') for (const i in draft) if ($(i)) $(i).value = draft[i];
 }
 addEventListener('popstate', show); new ResizeObserver(measure).observe($('copy'));
-document.addEventListener('click', e => { const a = e.target.closest('a[href$=".html"]'); if (!a || e.ctrlKey || e.metaKey || e.shiftKey || e.button || a.origin !== location.origin) return; e.preventDefault();
-  if (a.getAttribute('href') === FILE[page]) { scrollTo({ top: 0, behavior: still ? 'auto' : 'smooth' }); $('nav').classList.remove('open'); $('menu').textContent = 'Menu'; $('menu').setAttribute('aria-expanded', 'false'); } else { history.pushState(null, '', a.href); show(); } });
+document.addEventListener('click', e => { const a = e.target.closest('a[href]'), to = a && a.protocol.startsWith('http') && keyOf(a.pathname); if (!to || e.ctrlKey || e.metaKey || e.shiftKey || e.button || a.origin !== location.origin) return; e.preventDefault();
+  if (to === page) { scrollTo({ top: 0, behavior: still ? 'auto' : 'smooth' }); $('nav').classList.remove('open'); $('menu').textContent = 'Menu'; $('menu').setAttribute('aria-expanded', 'false'); } else { history.pushState(null, '', a.href); show(); } });
 $('menu').onclick = () => { const o = $('nav').classList.toggle('open'); $('menu').setAttribute('aria-expanded', o); $('menu').textContent = o ? 'Close' : 'Menu'; };
 $('copy').addEventListener('click', e => { const b = e.target.closest('[data-pic]'); if (!b) return; const i = +b.dataset.pic, d = $('box'); d.querySelector('img').src = `assets/img/project-${i + 1}.webp`; d.querySelector('img').alt = P[i][1]; d.querySelector('p').textContent = P[i][0]; d.showModal(); });
 $('box').addEventListener('click', e => { if (e.target === $('box') || e.target.closest('button')) $('box').close(); });
