@@ -17,12 +17,15 @@ This project is a business website designed to present company services, showcas
 - Blog section
 - Contact form integrated with Netlify Forms
 - Mobile-friendly layout
+- Realistic 3D scenes on every page: scrolling moves the camera and paints the house, walls and tanks
+- Colour bar to repaint the scenes
 
 ## Technologies Used
 
 - HTML5
 - CSS3
 - JavaScript
+- Three.js (scenes rendered in Blender)
 - Netlify (deployment and form handling)
 - Git and GitHub
 
