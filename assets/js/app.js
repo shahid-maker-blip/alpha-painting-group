@@ -86,7 +86,7 @@ function where(y) { // which scene(s) to show when the middle of the screen is a
 const boot = async () => {
   show();
   let V; const L = $('load'), bar = L.querySelector('b');
-  try { V = await realStyle($('stage'), (s, k) => { bar.style.width = k * 100 + '%'; if (k === 1) L.hidden = true; }); } catch (e) { console.error(e); L.hidden = true; $('dock').hidden = true; return; }
+  try { V = await realStyle($('stage'), (s, k) => { bar.style.width = k * 100 + '%'; if (k === 1) L.hidden = true; }); } catch (e) { console.error(e); L.hidden = true; $('dock').hidden = true; document.body.classList.add('flat'); return; }
   let last = performance.now(); const frame = now => {
     requestAnimationFrame(frame); if (document.hidden) return; const dt = Math.min(.1, (now - last) / 1000); last = now; const goalY = scrollY + innerHeight * .5;
     if (snap || still) { pos = goalY; snap = false; } else pos += (goalY - pos) * (1 - Math.exp(-dt * 6)); if (!still) c.t += dt; c.mx += (tx - c.mx) * dt * 3; c.my += (ty - c.my) * dt * 3; for (const k in goal) colour[k].lerp(goal[k], still ? 1 : 1 - Math.exp(-dt * 5));
