@@ -76,7 +76,7 @@ const look = { mx: 0, my: 0, t: 0, settle: 0, calm: false, colour, floor: C3('#7
 let tx = 0, ty = 0; addEventListener('pointermove', e => { if (e.pointerType === 'mouse') { tx = e.clientX / innerWidth * 2 - 1; ty = 1 - e.clientY / innerHeight * 2; } });
 function where(y) { // which scene(s) to show when the middle of the screen is at page position y
   const vh = innerHeight; let i = S.findIndex(q => y < q.top + q.h); if (i < 0) i = S.length - 1; const q = S[i]; if (!q) return null;
-  const st = i ? q.top : vh * .5, en = i === S.length - 1 ? document.documentElement.scrollHeight - vh * .5 : q.top + q.h, at = (z, v) => z.a + (z.b - z.a) * v, u = cl((y - st) / Math.max(1, en - st)), f = vh * .22, n = S[i + 1], p = S[i - 1];
+  const st = i ? q.top : vh * .5, en = i === S.length - 1 ? document.documentElement.scrollHeight - vh * .5 : q.top + q.h, at = (z, v) => z.a + (z.b - z.a) * v, u = cl((y - st) / Math.max(1, en - st)), f = vh * .08, n = S[i + 1], p = S[i - 1];
   if (n && n.s !== q.s && y > en - f) return [[q.s, at(q, u)], [n.s, at(n, 0)], sm((y - en + f) / (2 * f), 0, 1), i];
   if (p && p.s !== q.s && y < st + f) return [[p.s, at(p, 1)], [q.s, at(q, u)], sm((y - st + f) / (2 * f), 0, 1), i];
   return [[q.s, at(q, u)], null, 0, i];
@@ -86,21 +86,21 @@ const net = navigator.connection, slow = !!net?.saveData || /2g|3g/.test(net?.ef
 const avif = () => { const i = new Image(); i.src = 'data:image/avif;base64,AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUIAAADrbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAAAAAAAOcGl0bQAAAAAAAQAAAB5pbG9jAAAAAEQAAAEAAQAAAAEAAAETAAAAJQAAAChpaW5mAAAAAAABAAAAGmluZmUCAAAAAAEAAGF2MDFDb2xvcgAAAABqaXBycAAAAEtpcGNvAAAAFGlzcGUAAAAAAAAAAgAAAAIAAAAQcGl4aQAAAAADCAgIAAAADGF2MUOBAAwAAAAAE2NvbHJuY2x4AAEADQAGgAAAABdpcG1hAAAAAAAAAAEAAQQBAoMEAAAALW1kYXQSAAoIGAA2iAhoNCAyFxrHh4XhzDDDAoAAAJA1jjv5pkvJ4SQQ'; return i.decode().then(() => true, () => false); };
 const boot = async () => {
   show(); const L = $('load'), stage = $('stage'), cv = document.createElement('canvas'); let V, on = true;
-  const flat = e => { console.warn('3D is off:', e); on = false; cv.remove(); L.hidden = true; $('dock').hidden = true; document.body.classList.add('flat'); };
-  try { const [ok, m] = await Promise.all([avif(), import('./viewer.js?v=2')]); cv.id = 'cv'; stage.prepend(cv); V = new m.SceneEngine(cv, slow || !ok ? 's' : innerWidth > innerHeight ? 'w' : 'm'); } catch (e) { flat(e); return; }
+  const flat = e => { console.warn('3D is off:', e); on = false; cv.remove(); L.hidden = true; $('dock').hidden = true; document.body.classList.remove('live'); document.body.classList.add('flat'); };
+  try { const [ok, m] = await Promise.all([avif(), import('./viewer.js?v=3')]); cv.id = 'cv'; stage.prepend(cv); V = new m.SceneEngine(cv, innerWidth > innerHeight ? slow || !ok ? 'l' : 'w' : slow || !ok ? 's' : 'm'); } catch (e) { flat(e); return; }
   cv.addEventListener('webglcontextlost', () => flat('graphics were reset'));
   let last = performance.now(), moved = 0, odd = false;
   const frame = now => {
     if (!on) return; requestAnimationFrame(frame); if (document.hidden) { last = now; return; }
     const goalY = scrollY + innerHeight * .5; if (Math.abs(goalY - pos) > .5) moved = now; odd = !odd; if (odd && now - moved > 1500 && !play) return; // half speed while resting, to save battery
     const dt = Math.min(.4, (now - last) / 1000), near = l => 1 - Math.exp(-dt * l); last = now;
-    if (snap || still) { pos = goalY; snap = false; } else pos += (goalY - pos) * near(9); if (!still) look.t += dt; look.mx += (tx - look.mx) * near(3); look.my += (ty - look.my) * near(3);
+    if (snap || still) { pos = goalY; snap = false; } else pos += (goalY - pos) * near(11); if (!still) look.t += dt; look.mx += (tx - look.mx) * near(3); look.my += (ty - look.my) * near(3);
     for (const k in goal) colour[k] = colour[k].map((v, i) => v + (goal[k][i] - v) * (still ? 1 : near(5)));
     let w = where(pos); if (!w) return; if (play) { const k = (now - play.t) / 6500; if (k > 1.5) play = null; else w = [[play.s, still ? 1 : sm(k, 0, 1)], null, 0, -1]; }
     // when scrolling stops, finish a dissolve towards the nearer scene and let the camera settle on a sharp picture
     look.calm = now - moved > 220 && !(play && now - play.t < 6500); look.settle = still ? 1 : look.settle + ((look.calm ? 1 : 0) - look.settle) * near(look.calm ? 2.6 : 7);
     const mix = w[2] + (Math.round(w[2]) - w[2]) * look.settle, i = w[3], q = S[i], n = S[i + 1]; $('shade').style.opacity = page === 'home' && i === 0 ? 1 - sm((pos - innerHeight * .5) / innerHeight, .25, .8) : 0;
-    if (V.draw(w[0], w[1], mix, look)) { L.hidden = true; if (n && q && pos > q.top + q.h * .35) V.load(n.s); } else L.hidden = false;
+    if (V.draw(w[0], w[1], mix, look)) { if (!L.hidden) { L.hidden = true; document.body.classList.add('live'); } if (n && q && pos > q.top + q.h * .35) V.load(n.s); } else L.hidden = false;
   }; requestAnimationFrame(frame);
 };
 boot();

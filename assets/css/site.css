@@ -34,3 +34,7 @@ dialog{border:0;padding:0;border-radius:12px;overflow:hidden;max-width:min(1000p
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important}}
 /* phones or browsers without 3D support get the still picture */
 .flat{--d:0px}.flat #shade{opacity:.8}.flat .see{display:none}
+/* a solid layer over the 3D canvas makes some browsers crop the canvas wrongly, so these stay a hair below solid */
+#foot,nav.open{opacity:.999}
+/* once the 3D scene runs, the still picture behind it is not needed */
+.live #stage{background:#0f2433}

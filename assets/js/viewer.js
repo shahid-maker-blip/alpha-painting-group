@@ -1,11 +1,17 @@
-// Realistic 3D backdrop in plain WebGL 2, the same player as the Jahan Logistics site, plus live painting.
-// Each scene is a few rendered pictures with depth along one camera path. The two nearest pictures are moved to the
-// exact camera position and blended. A mask marks the paintable surfaces, and the paint is added in the shader.
-const data = await fetch("assets/scenes/scenes.json?v=2").then((r) => r.json());
+// Realistic 3D backdrop in plain WebGL 2, with live painting.
+// Each scene is a close sequence of rendered pictures with depth along one camera path. The two pictures on either side
+// of the camera are moved to its exact position and joined, so the view stays sharp while scrolling. Only the pictures
+// near the camera are kept on the graphics chip. A mask marks the paintable surfaces; the paint is added in the shader.
+const data = await fetch("assets/scenes/scenes.json?v=3").then((r) => r.json());
 const SWAY = { a1: 0.3, a2: 0.1, a3: 0.14, a4: 0.22, a5: 0.05 };
 const FOCUS = { a1: [0.42, 0.3, 0.06, 0, 0, 0], a2: [0, 0.1, 0.12, 0], a3: [0.1, 0.15, 0.1, 0], a4: [0, 0, 0], a5: [0, 0, 0.06, 0.05] };
-export const VERSION = "?v=2";
-export const SETS = { s: { e: "webp", d: "d", gw: 320, gh: 320, tall: 1 }, m: { e: "avif", d: "d", gw: 320, gh: 320, tall: 1 }, w: { e: "avif", d: "e", gw: 400, gh: 225, tall: 0.5625 } };
+export const VERSION = "?v=3";
+// w, l: laptops (large, small); m, s: phones. "side" is half the picture's width and "tall" half its height, in camera units
+export const SETS = {
+  w: { e: "avif", d: "e", gw: 640, gh: 360, side: 0.75, tall: 0.421875 }, l: { e: "webp", d: "e", gw: 640, gh: 360, side: 0.75, tall: 0.421875 },
+  m: { e: "avif", d: "d", gw: 352, gh: 480, side: 0.4125, tall: 0.5625 }, s: { e: "webp", d: "d", gw: 352, gh: 480, side: 0.4125, tall: 0.5625 }
+};
+const COARSE = 5, REACH = 4; // every 5th picture stays ready; the rest only within 4 steps of the camera
 const KEEP = 3, FADE = 1.3;
 export const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
 export const ease = (v, a = 0, b = 1) => {
@@ -32,17 +38,19 @@ const lookAt = (p, t) => {
   const z = unit(p.map((v, i) => v - t[i])), x = unit(cross([0, 0, 1], z));
   return { x, y: cross(z, x), z, p };
 };
+// phone pictures are cut out around the subject, so each has its own sideways offset
+const shift = (s, u, side) => side > 0.7 ? 0 : clamp(along(FOCUS[s], u) * 0.6525, side - 0.75, 0.75 - side);
 const cameraAt = (s, u) => lookAt(spline(data[s].P, u), spline(data[s].T, u));
 const toWorld = ({ x, y, z, p }) => new Float32Array([...x, 0, ...y, 0, ...z, 0, ...p, 1]);
 const QUAD = `#version 300 es
 out vec2 u;void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);u=p;gl_Position=vec4(p*2.-1.,0.,1.);}`;
 const MESH_V = (GW, GH) => `#version 300 es
-precision highp float;precision highp sampler2D;uniform sampler2D d;uniform mat4 m,vp;uniform float inv;uniform vec2 t;out vec2 u;out float z;
+precision highp float;precision highp sampler2D;uniform sampler2D d;uniform mat4 m,vp;uniform float inv,off;uniform vec2 t;out vec2 u;out float z;
 void main(){ivec2 g=ivec2(gl_VertexID%${GW},gl_VertexID/${GW});u=(vec2(g)+.5)/vec2(${GW}.,${GH}.);vec4 q=texelFetch(d,g,0);
-z=1./max((q.r*65280.+q.g*255.)/65535.*inv,1./3500.);gl_Position=vp*(m*vec4((u*2.-1.)*t*z,-z,1.));}`;
+z=1./max((q.r*65280.+q.g*255.)/65535.*inv,1./3500.);gl_Position=vp*(m*vec4(((u*2.-1.)*t+vec2(off,0.))*z,-z,1.));}`;
 // everything needed to paint a picture: depth -> place in the room -> old surface or fresh paint
 const PAINT = `
-uniform sampler2D c,d,k;uniform mat4 m;uniform float inv,kind,prog;uniform vec2 t;uniform vec3 pc,fc;
+uniform sampler2D c,d,k;uniform mat4 m;uniform float inv,off,kind,prog;uniform vec2 t;uniform vec3 pc,fc;
 float iz(vec2 u){vec2 S=vec2(textureSize(d,0)),x=u*S-.5,f=fract(x);ivec2 a=ivec2(floor(x)),hi=ivec2(S)-1;vec4 v;
 for(int i=0;i<4;i++){vec4 q=texelFetch(d,clamp(a+ivec2(i&1,i>>1),ivec2(0),hi),0);v[i]=(q.r*65280.+q.g*255.)/65535.*inv;}
 return max(mix(mix(v.x,v.y,f.x),mix(v.z,v.w,f.x),f.y),1./3500.);}
@@ -50,28 +58,32 @@ float h2(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p
 float ns(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h2(i),h2(i+vec2(1,0)),f.x),mix(h2(i+vec2(0,1)),h2(i+1.),f.x),f.y);}
 float fb(vec2 p){return ns(p)*.5+ns(p*2.1)*.28+ns(p*4.3)*.15+ns(p*8.7)*.07;}
 vec3 coat(vec3 col,vec2 u){
-vec3 E=m[3].xyz,D=mat3(m)*vec3((u*2.-1.)*t,-1.),w=E+D/iz(u);
+vec3 E=m[3].xyz,D=mat3(m)*vec3((u*2.-1.)*t+vec2(off,0.),-1.),w=E+D/iz(u);
 if(kind<1.5){vec3 h=E+D*(-E.y/D.y);w=h.x>4.7?E+D*((2.4-E.y)/D.y):h;}else if(kind<2.5)w=E+D*((9.2-E.y)/D.y);
+else if(kind<3.5){if(w.x<4.05||w.x>4.7){vec3 q=E+D*((5.2-E.x)/max(D.x,1e-4));w=D.x>1e-3&&q.y<22.?q:E+D*((22.-E.y)/D.y);}}
+else if(D.z<0.&&abs(w.x)<4.2){vec3 q=E+D*(-E.z/D.z);float zt=E.z+D.z*((sign(D.x)*4.35-E.x)/(abs(D.x)<1e-4?1e-4:D.x));if(abs(q.x)<4.3||zt<.5)w=vec3(q.xy,0.);}
 vec3 raw=vec3(.8),paint=pc;float e=0.;
 if(kind<1.5){float b=floor(w.z/.185),n=fb(vec2(w.x*.9+b*5.3,w.z*2.2)),q=fb(vec2(w.x*2.6+b*9.1,w.z*21.));
 raw=mix(vec3(.74,.70,.62),vec3(.88,.85,.78),smoothstep(.25,.7,n));raw*=.93+.09*h2(vec2(b,1.));raw=mix(raw,vec3(.56,.49,.41),smoothstep(.64,.76,q)*smoothstep(.46,.68,n)*.7);raw*=1.-.13*(1.-smoothstep(.5,1.7,w.z));
-e=(prog*1.16-(w.x+4.9)/14.9-h2(vec2(b,3.))*.05-(ns(vec2(w.x*14.,w.z*50.))-.5)*.010)*9.;}
+e=(prog*1.16-(w.x+4.9)/14.9-h2(vec2(b,3.))*.05-(fb(vec2(w.x*2.2+b*3.1,w.z*70.))-.5)*.05-(ns(vec2(w.x*16.,w.z*90.))-.5)*.012)*9.;}
 else if(kind<3.5){float a=kind<2.5?w.x+3.4:(w.y>21.7||w.x<3.9)?22.+(5.2-w.x):w.y,j=abs(fract(a/1.2+.5)-.5)*1.2;
 raw=mix(vec3(.82,.79,.75),vec3(.87,.85,.81),fb(vec2(a,w.z)*1.6));float se=1.-smoothstep(.05,.15,j+(ns(vec2(a*7.,w.z*5.))-.5)*.05);raw=mix(raw,vec3(.95,.94,.92),se*.85);
-if(kind<2.5){float l=floor(a/.27);e=((prog*28.5-l)/3.4*3.-w.z+(ns(vec2(a*38.,l))-.5)*.10)*2.2;}else{float l=floor(a/.34);e=((prog*106.-l)/9.*3.8-w.z+(ns(vec2(a*30.,l))-.5)*.12)*1.8;}}
+float W=kind<2.5?.27:.34,aw=a+(ns(vec2(a*2.,w.z*5.))-.5)*.035+(ns(vec2(a*20.,w.z*40.))-.5)*.02,l=floor(aw/W),top=h2(vec2(l,7.))*.5;
+float front=kind<2.5?(prog*28.5-l)/3.4*3.-top*step(.001,1.-prog):(prog*106.-l)/9.*3.8-top*step(.001,1.-prog);
+e=(front-w.z+(fb(vec2(a*16.,w.z*7.+l))-.5)*.34+(ns(vec2(a*70.,w.z*70.))-.5)*.16)*.9;}
 else if(w.z<.1){float n=fb(w.xy*.9);raw=mix(vec3(.64,.61,.57),vec3(.86,.83,.79),n);raw*=1.-.28*smoothstep(.58,.74,fb(w.xy*.45+9.));paint=fc;e=prog*52.-3.-w.y+(fb(w.xy*1.4)-.5)*3.2;}
 else{vec2 q=vec2(w.y+w.x,w.z);float n=fb(q*vec2(1.6,.8)),s=fb(vec2(q.x*7.,q.y*.7));raw=mix(vec3(.76,.75,.72),vec3(.66,.50,.38),smoothstep(.40,.72,n)*.8);raw=mix(raw,vec3(.48,.31,.21),smoothstep(.52,.72,s)*smoothstep(.38,.6,n)*.85);raw*=.92+.14*fb(q*11.);e=(prog*52.-1.-w.y-w.z*.7+(ns(q*vec2(9.,2.))-.5)*.5)*1.4;}
-float on=smoothstep(0.,.10,e),wet=on*(1.-smoothstep(.1,2.6,e));vec3 g=col*1.10,P=g*paint+max(col-.86,0.)*.9;P=mix(P,P*1.08+.03,wet);return mix(g*raw,P,on);}
+float on=smoothstep(0.,kind>1.5&&kind<3.5?.045:.10,e),wet=on*(1.-smoothstep(.1,2.6,e));vec3 g=col*1.10,P=g*paint+max(col-.86,0.)*.9;P=mix(P,P*1.08+.03,wet);return mix(g*raw,P,on);}
 vec3 shade(vec2 u){vec3 q=texture(c,u).rgb;if(kind>4.5)return q;float a=texture(k,u).r;return a>.02?mix(q,coat(q,u),smoothstep(.04,.96,a)):q;}
 `;
 const MESH_F = `#version 300 es
 precision highp float;precision highp sampler2D;${PAINT}in vec2 u;in float z;out vec4 o;
 void main(){vec4 q=texture(d,u);float r=1./max((q.r*65280.+q.g*255.)/65535.*inv,1./3500.),bad=abs(r-z)/min(r,z);vec2 e=min(u,1.-u);float n=min(e.x,e.y);
-o=vec4(shade(u),max((1.-smoothstep(.02,.12,bad))*smoothstep(0.,.16,n),.012*smoothstep(0.,.03,n)));}`;
+o=vec4(shade(u),max((1.-smoothstep(.015,.06,bad))*smoothstep(0.,.10,n),.012*smoothstep(0.,.02,n)));}`;
 const JOIN = `#version 300 es
 precision highp float;precision highp sampler2D;${PAINT}uniform sampler2D a,b;uniform vec4 g;uniform float w,rest;in vec2 u;out vec4 o;
-void main(){vec4 A=texture(a,u),B=texture(b,u);float i=(1.-w)*A.a+2e-3*A.a*A.a,l=w*B.a+2e-3*B.a*B.a,h=2e-4;
-vec3 F=shade(.5+.5*((u*2.-1.)*g.xy+g.zw));o=vec4(mix((A.rgb*i+B.rgb*l+F*h)/(i+l+h),F,rest),1.);}`;
+void main(){vec4 A=texture(a,u),B=texture(b,u);float i=(1.-w)*A.a+2e-3*A.a*A.a,l=w*B.a+2e-3*B.a*B.a,h=1e-8;
+vec3 P=(A.rgb*i+B.rgb*l)/max(i+l,1e-6);if(rest>0.||i+l<1e-6){vec3 F=shade(.5+.5*((u*2.-1.)*g.xy+g.zw));P=mix((A.rgb*i+B.rgb*l+F*h)/max(i+l+h,1e-6),F,rest);}o=vec4(P,1.);}`;
 const MIX = `#version 300 es
 precision highp float;uniform sampler2D a,b;uniform float w,n;in vec2 u;out vec4 o;
 void main(){vec3 c=mix(texture(a,u).rgb,texture(b,u).rgb,w);vec2 p=floor(gl_FragCoord.xy);c+=n*(fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453)-.5);o=vec4(c,1.);}`;
@@ -125,45 +137,37 @@ export class SceneEngine {
     gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
   }
-  /** Start loading a scene (rough steps first, so it can be shown early). Only the last few scenes stay in memory. */
+  /** Start loading a scene: every 5th picture first, then the ones closest to the camera. Only the last few scenes stay in memory. */
   load(s) {
     let b = this.bank.get(s);
     if (!b) {
-      const made = b = { keys: Array(keyCount(s)).fill(void 0), use: 0, at: 0, off: 0 };
+      const n = keyCount(s), made = b = { keys: Array(n).fill(void 0), files: Array(n).fill(void 0), busy: new Set(), x: 0, use: 0, at: 0, off: 0 };
       this.bank.set(s, made);
-      const n = keyCount(s), order = [.../* @__PURE__ */ new Set([0, n - 1, ...[8, 4, 2, 1].flatMap((g) => Array.from({ length: n }, (_, i) => i).filter((i) => i % g === 0))])];
-      const get = async (i, tries = 0) => {
-        try {
-          const [mk, c, d] = await Promise.all([s === "a5" ? null : image(`assets/scenes/${this.folder}/${s}_${i}_m.webp${VERSION}`), image(`assets/scenes/${this.folder}/${s}_${i}.${SETS[this.folder].e}${VERSION}`), image(`assets/scenes/${SETS[this.folder].d}/${s}_${i}.webp${VERSION}`)]);
-          if (this.bank.get(s) !== made) return;
-          made.keys[i] = { c: this.texture(c, true), d: this.texture(d, false), k: mk ? this.texture(mk, true) : null };
-          if (!made.at && made.keys.filter(Boolean).length > 1) made.at = performance.now();
-        } catch {
-          if (tries < 3) {
-            await new Promise((r) => setTimeout(r, 1200 * (tries + 1)));
-            return get(i, tries + 1);
-          }
-        }
-      };
-      void (async () => {
-        const rest = [...order];
-        await Promise.all([0, 1, 2, 3].map(async () => {
-          while (rest.length) await get(rest.shift());
-        }));
+      const set = SETS[this.folder], dir = `assets/scenes/${this.folder}/${s}_`, left = new Set(made.keys.keys());
+      const next = () => { let best = -1, score = 1e9; for (const i of left) { const v = Math.abs(i - made.x) + (i % COARSE && i !== n - 1 ? 100 : 0); if (v < score) { score = v; best = i; } } left.delete(best); return best; };
+      const file = async (url, tries = 0) => { try { const r = await fetch(url + VERSION); if (!r.ok) throw new Error(url); return URL.createObjectURL(await r.blob()); } catch (e) { if (tries > 2) throw e; await new Promise((r) => setTimeout(r, 1200 * (tries + 1))); return file(url, tries + 1); } };
+      for (let q = 0; q < 6; q++) void (async () => {
+        while (left.size && this.bank.get(s) === made) { const i = next(); try { const f = await Promise.all([file(`${dir}${i}.${set.e}`), file(`assets/scenes/${set.d}/${s}_${i}.webp`), s === "a5" ? null : file(`${dir}${i}_m.webp`)]); if (this.bank.get(s) === made) made.files[i] = f; else f.forEach((x) => x && URL.revokeObjectURL(x)); } catch { /* the neighbouring pictures cover a missing one */ } }
       })();
     }
     b.use = ++this.tick;
     if (this.bank.size > KEEP) {
       const [old, v] = [...this.bank].sort((x, y) => x[1].use - y[1].use)[0];
-      v.keys.forEach((k) => {
-        if (k) {
-          this.gl.deleteTexture(k.c);
-          this.gl.deleteTexture(k.d); if (k.k) this.gl.deleteTexture(k.k);
-        }
-      });
-      this.bank.delete(old);
+      this.bank.delete(old); v.keys.forEach((k) => this.drop(k)); v.files.forEach((f) => f?.forEach((x) => x && URL.revokeObjectURL(x)));
     }
+    this.keep(s, b);
     return b;
+  }
+  drop(k) { if (k) for (const t of [k.c, k.d, k.k]) if (t) this.gl.deleteTexture(t); }
+  /** Put the pictures around the camera on the graphics chip and remove far ones. */
+  keep(s, b) {
+    const n = b.keys.length, coarse = (i) => i % COARSE === 0 || i === n - 1;
+    b.keys.forEach((k, i) => { if (k && !coarse(i) && Math.abs(i - b.x) > REACH + 2) { this.drop(k); b.keys[i] = void 0; } });
+    const want = b.files.map((f, i) => i).filter((i) => b.files[i] && !b.keys[i] && !b.busy.has(i) && (coarse(i) || Math.abs(i - b.x) <= REACH)).sort((p, q) => Math.abs(p - b.x) - Math.abs(q - b.x));
+    while (want.length && b.busy.size < 3) {
+      const i = want.shift(); b.busy.add(i);
+      Promise.all(b.files[i].map((f) => f ? image(f) : null)).then(([c, d, k]) => { if (this.bank.get(s) !== b) return; b.keys[i] = { c: this.texture(c, 1), d: this.texture(d, 0), k: k ? this.texture(k, 2) : null }; if (!b.at) b.at = performance.now(); }).catch(() => { b.files[i] = void 0; }).finally(() => b.busy.delete(i));
+    }
   }
   /** Draw scene `a`, or a dissolve from `a` to `b`. Returns false while nothing is ready yet. */
   draw(a, b, mix, look) {
@@ -202,10 +206,10 @@ export class SceneEngine {
   }
   resize(dt) {
     if (this.painted && this.quality === 1) {
-      this.slow = dt > 0.055 ? this.slow + 1 : Math.max(0, this.slow - 0.5);
-      if (this.slow > 60) this.quality = 0.8;
+      this.slow = dt > 0.07 ? this.slow + 1 : Math.max(0, this.slow - 0.5);
+      if (this.slow > 90) this.quality = 0.75;
     }
-    const r = Math.min(devicePixelRatio || 1, 1.5) * this.quality, W = Math.round(this.canvas.clientWidth * r), H = Math.round(this.canvas.clientHeight * r), key = `${W}x${H}`;
+    const r = Math.min(devicePixelRatio || 1, 2) * this.quality, W = Math.round(this.canvas.clientWidth * r), H = Math.round(this.canvas.clientHeight * r), key = `${W}x${H}`;
     if (key === this.size || !W || !H) return;
     this.size = key;
     this.W = this.canvas.width = W;
@@ -241,28 +245,20 @@ export class SceneEngine {
   }
   view([s, u], look, into) {
     const S = data[s], bank = this.load(s), n = S.inv.length;
-    let near = 0;
-    bank.keys.forEach((k2, i) => {
-      if (k2 && Math.abs(i / (n - 1) - u) < Math.abs(near - u)) near = i / (n - 1);
-    });
-    bank.off += ((this.calm ? clamp(near - u, -0.13, 0.13) : 0) - bank.off) * (1 - Math.exp(-2.6 * this.dt));
+    bank.x = u * (n - 1);
+    const ready = bank.keys.map((k2, i) => k2 ? i : -1).filter((i) => i >= 0);
+    if (!ready.length) return false;
+    const pick = (x2) => ready.reduce((p2, i) => Math.abs(i - x2) < Math.abs(p2 - x2) ? i : p2, ready[0]);
+    const step = 1 / (n - 1), near = pick(bank.x) * step;
+    bank.off += ((this.calm ? clamp(near - u, -0.7 * step, 0.7 * step) : 0) - bank.off) * (1 - Math.exp(-4 * this.dt));
     u = clamp(u + bank.off);
-    const x = u * (n - 1);
-    let lo = -1, hi = -1;
-    for (let i = 0; i < n; i++) if (bank.keys[i]) {
-      if (i <= x) lo = i;
-      if (i >= x && hi < 0) hi = i;
-    }
-    if (lo < 0 || hi < 0) return false;
-    if (lo === hi) {
-      if (bank.keys[lo + 1]) hi = lo + 1;
-      else if (bank.keys[lo - 1]) lo = lo - 1;
-    }
-    const cam = cameraAt(s, u), k = SWAY[s] * (1 - look.settle), sx = look.mx * k + Math.sin(look.t * 0.45) * k * 0.3, sy = look.my * k * 0.5 + Math.sin(look.t * 0.33 + 1) * k * 0.16;
+    let x = u * (n - 1), lo = ready.filter((i) => i <= x).pop() ?? -1, hi = ready.find((i) => i >= x) ?? -1, held = 0;
+    if (lo < 0 || hi < 0 || hi - lo > 2) { lo = hi = pick(x); x = lo; u = lo * step; held = 1; } // neighbours still loading: show the nearest picture as it is, never a stretched one
+    const cam = cameraAt(s, u), k = held ? 0 : SWAY[s] * 0.6 * (1 - look.settle), sx = look.mx * k + Math.sin(look.t * 0.45) * k * 0.3, sy = look.my * k * 0.5 + Math.sin(look.t * 0.33 + 1) * k * 0.16;
     const p = cam.p.map((v, i) => v + cam.x[i] * sx + cam.y[i] * sy);
-    const full = Math.tan(S.fov / 2), tall = full * SETS[this.folder].tall, a = this.W / this.H, mx = full * 0.93, my = tall * 0.93;
-    const hx = Math.min(full * 0.87, my * a), hy = hx / a, room = mx - hx, rx = Math.max(0, room), ry = Math.max(0, my - hy);
-    const ox = clamp((along(FOCUS[s], u) * 0.87 + look.mx * 0.014 + Math.sin(look.t * 0.4) * 6e-3) * full, -rx, rx), oy = clamp(((a > 1 ? -0.05 : 0) + look.my * 8e-3 + Math.sin(look.t * 0.3 + 1) * 4e-3) * full, -ry, ry);
+    const full = Math.tan(S.fov / 2), { side, tall } = SETS[this.folder], a = this.W / this.H, mx = side * 0.94, my = tall * 0.94, mid = shift(s, u, side);
+    const hx = Math.min(full * 0.87, my * a, mx), hy = hx / a, room = mx - hx, rx = Math.max(0, room), ry = Math.max(0, my - hy);
+    const ox = mid + clamp((along(FOCUS[s], u) * 0.87 + look.mx * 0.014 + Math.sin(look.t * 0.4) * 6e-3) * full - mid, -rx, rx), oy = clamp(((a > 1 ? -0.05 : 0) + look.my * 8e-3 + Math.sin(look.t * 0.3 + 1) * 4e-3) * full, -ry, ry);
     const N = 0.05, F = 9e3, { x: X, y: Y, z: Z } = cam, tx = -dot(X, p), ty = -dot(Y, p), tz = -dot(Z, p), A = ox / hx, B = oy / hy, C = -(F + N) / (F - N), D = -2 * F * N / (F - N), vp = new Float32Array(16);
     for (let i = 0; i < 4; i++) {
       const vx = i < 3 ? X[i] : tx, vy = i < 3 ? Y[i] : ty, vz = i < 3 ? Z[i] : tz;
@@ -285,7 +281,7 @@ export class SceneEngine {
       gl.uniformMatrix4fv(m.u("m"), false, toWorld(cameraAt(s, i / (n - 1))));
       gl.uniformMatrix4fv(m.u("vp"), false, vp);
       gl.uniform1f(m.u("inv"), S.inv[i]);
-      gl.uniform2f(m.u("t"), full, tall);
+      gl.uniform2f(m.u("t"), side, tall); gl.uniform1f(m.u("off"), shift(s, i / (n - 1), side));
       this.paint(m, s, u, key, look); gl.drawElements(gl.TRIANGLES, this.count, gl.UNSIGNED_INT, 0);
     });
     gl.disable(gl.DEPTH_TEST);
@@ -294,10 +290,10 @@ export class SceneEngine {
     gl.bindFramebuffer(gl.FRAMEBUFFER, into().f);
     this.bind(j, "a", 0, this.a.t);
     this.bind(j, "b", 1, this.b.t);
-    const near2 = f < 0.5 ? lo : hi, held = bank.keys[near2]; this.bind(j, "c", 2, held.c); this.bind(j, "d", 3, held.d); gl.uniformMatrix4fv(j.u("m"), false, toWorld(cameraAt(s, near2 / (n - 1)))); gl.uniform1f(j.u("inv"), S.inv[near2]); gl.uniform2f(j.u("t"), full, tall); this.paint(j, s, u, held, look);
-    gl.uniform4f(j.u("g"), hx / full, hy / tall, ox / full, oy / tall);
+    const near2 = f < 0.5 ? lo : hi, pic = bank.keys[near2]; this.bind(j, "c", 2, pic.c); this.bind(j, "d", 3, pic.d); gl.uniformMatrix4fv(j.u("m"), false, toWorld(cameraAt(s, near2 / (n - 1)))); gl.uniform1f(j.u("inv"), S.inv[near2]); gl.uniform2f(j.u("t"), side, tall); gl.uniform1f(j.u("off"), shift(s, near2 / (n - 1), side)); this.paint(j, s, u, pic, look);
+    gl.uniform4f(j.u("g"), hx / side, hy / tall, (ox - shift(s, near2 / (n - 1), side)) / side, oy / tall);
     gl.uniform1f(j.u("w"), ease(f, 0.36, 0.64));
-    gl.uniform1f(j.u("rest"), ease(look.settle, 0.7, 0.97) * (1 - ease(Math.min(f, 1 - f), 0.02, 0.08)));
+    gl.uniform1f(j.u("rest"), held ? 1 : ease(look.settle, 0.7, 0.97) * (1 - ease(Math.min(f, 1 - f), 0.02, 0.08)));
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     return true;
   }
@@ -326,7 +322,8 @@ export class SceneEngine {
     const gl = this.gl, t = gl.createTexture();
     gl.activeTexture(gl.TEXTURE7);
     gl.bindTexture(gl.TEXTURE_2D, t);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, img);
+    if (smooth === 2) gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, gl.RED, gl.UNSIGNED_BYTE, img);
+    else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, img);
     if (smooth) gl.generateMipmap(gl.TEXTURE_2D);
     params(gl, smooth ? gl.LINEAR_MIPMAP_LINEAR : gl.NEAREST, smooth ? gl.LINEAR : gl.NEAREST);
     return t;
