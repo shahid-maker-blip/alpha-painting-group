@@ -39,9 +39,17 @@ const PAGES = {
 /* ---- pages ---- */
 // Netlify may serve about.html as /about, so pages are matched by name
 const keyOf = path => { const f = path.split('/').pop().replace(/\.html$/, ''); return !f || f === 'index' ? 'home' : PAGES[f] ? f : null; };
+// phones change the window height while the address bar slides away; the scene must not follow that, so the height is kept until the width changes
+let VH = innerHeight, VW = innerWidth, DOC = 0;
+const fit = () => { // phones: one fixed pixel size, tall enough for the hidden address bar
+  const st = $('stage'), top = 70; if (innerWidth > 860) { st.style.height = ''; return; }
+  const now = parseFloat(st.style.height) || 0; if (now && fit.w === innerWidth && innerHeight - top <= now + 1) return;
+  const grown = now && fit.w === innerWidth ? 140 : 0; fit.w = innerWidth; st.style.height = ''; st.style.height = Math.max(st.clientHeight, innerHeight - top) + grown + 'px';
+};
+addEventListener('resize', () => { fit(); if (innerWidth !== VW || Math.abs(innerHeight - VH) > 220) { VW = innerWidth; VH = innerHeight; measure(); } });
 let page = '', S = [], play = null, pos = 0, snap = true;
 $('nav').innerHTML = $('fl').innerHTML = NAV.map(([k, t]) => `<a href="${FILE[k]}">${t}</a>`).join('');
-const measure = () => { const y = scrollY; S = [...$('copy').children].map(e => { const r = e.getBoundingClientRect(); return { s: e.dataset.s, a: +e.dataset.a, b: +e.dataset.b, top: r.top + y, h: r.height }; }); };
+const measure = () => { const y = scrollY; DOC = document.documentElement.scrollHeight; S = [...$('copy').children].map(e => { const r = e.getBoundingClientRect(); return { s: e.dataset.s, a: +e.dataset.a, b: +e.dataset.b, top: r.top + y, h: r.height }; }); };
 const draft = {};
 function show() {
   const k = keyOf(location.pathname) || 'home'; if (k === page) return; const first = !page;
@@ -75,8 +83,8 @@ const PAINT = { a1: [.04, .72], a2: [.12, .86], a3: [.02, .84], a4: [.02, .88], 
 const look = { mx: 0, my: 0, t: 0, settle: 0, calm: false, colour, floor: C3('#7f9a93'), paint: (s, u) => { const [a, b] = PAINT[s] ?? [0, 1]; return cl((u - a) / (b - a)); } };
 let tx = 0, ty = 0; addEventListener('pointermove', e => { if (e.pointerType === 'mouse') { tx = e.clientX / innerWidth * 2 - 1; ty = 1 - e.clientY / innerHeight * 2; } });
 function where(y) { // which scene(s) to show when the middle of the screen is at page position y
-  const vh = innerHeight; let i = S.findIndex(q => y < q.top + q.h); if (i < 0) i = S.length - 1; const q = S[i]; if (!q) return null;
-  const st = i ? q.top : vh * .5, en = i === S.length - 1 ? document.documentElement.scrollHeight - vh * .5 : q.top + q.h, at = (z, v) => z.a + (z.b - z.a) * v, u = cl((y - st) / Math.max(1, en - st)), f = vh * .08, n = S[i + 1], p = S[i - 1];
+  const vh = VH; let i = S.findIndex(q => y < q.top + q.h); if (i < 0) i = S.length - 1; const q = S[i]; if (!q) return null;
+  const st = i ? q.top : vh * .5, en = i === S.length - 1 ? DOC - vh * .5 : q.top + q.h, at = (z, v) => z.a + (z.b - z.a) * v, u = cl((y - st) / Math.max(1, en - st)), f = vh * .08, n = S[i + 1], p = S[i - 1];
   if (n && n.s !== q.s && y > en - f) return [[q.s, at(q, u)], [n.s, at(n, 0)], sm((y - en + f) / (2 * f), 0, 1), i];
   if (p && p.s !== q.s && y < st + f) return [[p.s, at(p, 1)], [q.s, at(q, u)], sm((y - st + f) / (2 * f), 0, 1), i];
   return [[q.s, at(q, u)], null, 0, i];
@@ -85,21 +93,21 @@ function where(y) { // which scene(s) to show when the middle of the screen is a
 const net = navigator.connection, slow = !!net?.saveData || /2g|3g/.test(net?.effectiveType || '');
 const avif = () => { const i = new Image(); i.src = 'data:image/avif;base64,AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUIAAADrbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAAAAAAAOcGl0bQAAAAAAAQAAAB5pbG9jAAAAAEQAAAEAAQAAAAEAAAETAAAAJQAAAChpaW5mAAAAAAABAAAAGmluZmUCAAAAAAEAAGF2MDFDb2xvcgAAAABqaXBycAAAAEtpcGNvAAAAFGlzcGUAAAAAAAAAAgAAAAIAAAAQcGl4aQAAAAADCAgIAAAADGF2MUOBAAwAAAAAE2NvbHJuY2x4AAEADQAGgAAAABdpcG1hAAAAAAAAAAEAAQQBAoMEAAAALW1kYXQSAAoIGAA2iAhoNCAyFxrHh4XhzDDDAoAAAJA1jjv5pkvJ4SQQ'; return i.decode().then(() => true, () => false); };
 const boot = async () => {
-  show(); const L = $('load'), stage = $('stage'), cv = document.createElement('canvas'); let V, on = true;
+  fit(); show(); const L = $('load'), stage = $('stage'), cv = document.createElement('canvas'); let V, on = true;
   const flat = e => { console.warn('3D is off:', e); on = false; cv.remove(); L.hidden = true; $('dock').hidden = true; document.body.classList.remove('live'); document.body.classList.add('flat'); };
-  try { const [ok, m] = await Promise.all([avif(), import('./viewer.js?v=3')]); cv.id = 'cv'; stage.prepend(cv); V = new m.SceneEngine(cv, innerWidth > innerHeight ? slow || !ok ? 'l' : 'w' : slow || !ok ? 's' : 'm'); } catch (e) { flat(e); return; }
+  try { const [ok, m] = await Promise.all([avif(), import('./viewer.js?v=4')]); cv.id = 'cv'; stage.prepend(cv); V = new m.SceneEngine(cv, innerWidth > innerHeight ? slow || !ok ? 'l' : 'w' : slow || !ok ? 's' : 'm'); } catch (e) { flat(e); return; }
   cv.addEventListener('webglcontextlost', () => flat('graphics were reset'));
-  let last = performance.now(), moved = 0, odd = false;
+  let last = performance.now(), moved = 0, odd = false, shown = -1;
   const frame = now => {
     if (!on) return; requestAnimationFrame(frame); if (document.hidden) { last = now; return; }
-    const goalY = scrollY + innerHeight * .5; if (Math.abs(goalY - pos) > .5) moved = now; odd = !odd; if (odd && now - moved > 1500 && !play) return; // half speed while resting, to save battery
+    const goalY = scrollY + VH * .5; if (Math.abs(goalY - pos) > .5) moved = now; odd = !odd; if (odd && now - moved > 1500 && !play) return; // half speed while resting, to save battery
     const dt = Math.min(.4, (now - last) / 1000), near = l => 1 - Math.exp(-dt * l); last = now;
-    if (snap || still) { pos = goalY; snap = false; } else pos += (goalY - pos) * near(11); if (!still) look.t += dt; look.mx += (tx - look.mx) * near(3); look.my += (ty - look.my) * near(3);
+    if (snap || still) { pos = goalY; snap = false; } else pos += (goalY - pos) * near(10); if (!still) look.t += dt; look.mx += (tx - look.mx) * near(3); look.my += (ty - look.my) * near(3);
     for (const k in goal) colour[k] = colour[k].map((v, i) => v + (goal[k][i] - v) * (still ? 1 : near(5)));
     let w = where(pos); if (!w) return; if (play) { const k = (now - play.t) / 6500; if (k > 1.5) play = null; else w = [[play.s, still ? 1 : sm(k, 0, 1)], null, 0, -1]; }
     // when scrolling stops, finish a dissolve towards the nearer scene and let the camera settle on a sharp picture
     look.calm = now - moved > 220 && !(play && now - play.t < 6500); look.settle = still ? 1 : look.settle + ((look.calm ? 1 : 0) - look.settle) * near(look.calm ? 2.6 : 7);
-    const mix = w[2] + (Math.round(w[2]) - w[2]) * look.settle, i = w[3], q = S[i], n = S[i + 1]; $('shade').style.opacity = page === 'home' && i === 0 ? 1 - sm((pos - innerHeight * .5) / innerHeight, .25, .8) : 0;
+    const mix = w[2] + (Math.round(w[2]) - w[2]) * look.settle, i = w[3], q = S[i], n = S[i + 1], dim = page === 'home' && i === 0 ? 1 - sm((pos - VH * .5) / VH, .25, .8) : 0; if (Math.abs(dim - shown) > .004) $('shade').style.opacity = shown = dim;
     if (V.draw(w[0], w[1], mix, look)) { if (!L.hidden) { L.hidden = true; document.body.classList.add('live'); } if (n && q && pos > q.top + q.h * .35) V.load(n.s); } else L.hidden = false;
   }; requestAnimationFrame(frame);
 };

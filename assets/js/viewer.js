@@ -2,10 +2,10 @@
 // Each scene is a close sequence of rendered pictures with depth along one camera path. The two pictures on either side
 // of the camera are moved to its exact position and joined, so the view stays sharp while scrolling. Only the pictures
 // near the camera are kept on the graphics chip. A mask marks the paintable surfaces; the paint is added in the shader.
-const data = await fetch("assets/scenes/scenes.json?v=3").then((r) => r.json());
+const data = await fetch("assets/scenes/scenes.json?v=4").then((r) => r.json());
 const SWAY = { a1: 0.3, a2: 0.1, a3: 0.14, a4: 0.22, a5: 0.05 };
 const FOCUS = { a1: [0.42, 0.3, 0.06, 0, 0, 0], a2: [0, 0.1, 0.12, 0], a3: [0.1, 0.15, 0.1, 0], a4: [0, 0, 0], a5: [0, 0, 0.06, 0.05] };
-export const VERSION = "?v=3";
+export const VERSION = "?v=4";
 // w, l: laptops (large, small); m, s: phones. "side" is half the picture's width and "tall" half its height, in camera units
 export const SETS = {
   w: { e: "avif", d: "e", gw: 640, gh: 360, side: 0.75, tall: 0.421875 }, l: { e: "webp", d: "e", gw: 640, gh: 360, side: 0.75, tall: 0.421875 },
@@ -113,6 +113,8 @@ export class SceneEngine {
   count;
   dt = 0;
   calm = false;
+  queue = [];
+  pace = 16;
   canvas;
   constructor(canvas, folder) {
     const gl = canvas.getContext("webgl2", { alpha: true, antialias: false, depth: false, powerPreference: "high-performance" });
@@ -133,7 +135,7 @@ export class SceneEngine {
     gl.bindVertexArray(gl.createVertexArray());
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); // the picture files are already stored bottom row first
     gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
   }
@@ -144,16 +146,16 @@ export class SceneEngine {
       const n = keyCount(s), made = b = { keys: Array(n).fill(void 0), files: Array(n).fill(void 0), busy: new Set(), x: 0, use: 0, at: 0, off: 0 };
       this.bank.set(s, made);
       const set = SETS[this.folder], dir = `assets/scenes/${this.folder}/${s}_`, left = new Set(made.keys.keys());
-      const next = () => { let best = -1, score = 1e9; for (const i of left) { const v = Math.abs(i - made.x) + (i % COARSE && i !== n - 1 ? 100 : 0); if (v < score) { score = v; best = i; } } left.delete(best); return best; };
-      const file = async (url, tries = 0) => { try { const r = await fetch(url + VERSION); if (!r.ok) throw new Error(url); return URL.createObjectURL(await r.blob()); } catch (e) { if (tries > 2) throw e; await new Promise((r) => setTimeout(r, 1200 * (tries + 1))); return file(url, tries + 1); } };
-      for (let q = 0; q < 6; q++) void (async () => {
-        while (left.size && this.bank.get(s) === made) { const i = next(); try { const f = await Promise.all([file(`${dir}${i}.${set.e}`), file(`assets/scenes/${set.d}/${s}_${i}.webp`), s === "a5" ? null : file(`${dir}${i}_m.webp`)]); if (this.bank.get(s) === made) made.files[i] = f; else f.forEach((x) => x && URL.revokeObjectURL(x)); } catch { /* the neighbouring pictures cover a missing one */ } }
+      const next = () => { let best = -1, score = 1e9; for (const i of left) { const away = Math.abs(i - made.x), v = away < 5 ? away : i % COARSE && i !== n - 1 ? 100 + away : 10 + away; if (v < score) { score = v; best = i; } } left.delete(best); return best; };
+      const file = async (url, tries = 0) => { try { const r = await fetch(url + VERSION); if (!r.ok) throw new Error(url); return await r.blob(); } catch (e) { if (tries > 2) throw e; await new Promise((r) => setTimeout(r, 1200 * (tries + 1))); return file(url, tries + 1); } };
+      for (let q = 0; q < 8; q++) void (async () => {
+        while (left.size && this.bank.get(s) === made) { const i = next(); try { const f = await Promise.all([file(`${dir}${i}.${set.e}`), file(`assets/scenes/${set.d}/${s}_${i}.webp`), s === "a5" ? null : file(`${dir}${i}_m.webp`)]); if (this.bank.get(s) === made) made.files[i] = f; } catch { /* the neighbouring pictures cover a missing one */ } }
       })();
     }
     b.use = ++this.tick;
     if (this.bank.size > KEEP) {
       const [old, v] = [...this.bank].sort((x, y) => x[1].use - y[1].use)[0];
-      this.bank.delete(old); v.keys.forEach((k) => this.drop(k)); v.files.forEach((f) => f?.forEach((x) => x && URL.revokeObjectURL(x)));
+      this.bank.delete(old); v.keys.forEach((k) => this.drop(k));
     }
     this.keep(s, b);
     return b;
@@ -166,7 +168,18 @@ export class SceneEngine {
     const want = b.files.map((f, i) => i).filter((i) => b.files[i] && !b.keys[i] && !b.busy.has(i) && (coarse(i) || Math.abs(i - b.x) <= REACH)).sort((p, q) => Math.abs(p - b.x) - Math.abs(q - b.x));
     while (want.length && b.busy.size < 3) {
       const i = want.shift(); b.busy.add(i);
-      Promise.all(b.files[i].map((f) => f ? image(f) : null)).then(([c, d, k]) => { if (this.bank.get(s) !== b) return; b.keys[i] = { c: this.texture(c, 1), d: this.texture(d, 0), k: k ? this.texture(k, 2) : null }; if (!b.at) b.at = performance.now(); }).catch(() => { b.files[i] = void 0; }).finally(() => b.busy.delete(i));
+      Promise.all(b.files[i].map((f) => f ? picture(f) : null)).then((parts) => { if (this.bank.get(s) === b) this.queue.push({ s, b, i, parts, made: [], step: 0 }); else b.busy.delete(i); }).catch(() => { b.files[i] = void 0; b.busy.delete(i); });
+    }
+  }
+  /** Send waiting pictures to the graphics chip, a little per frame so scrolling never stops for them. */
+  feed() {
+    let left = this.queue.some((q) => !q.b.at) ? 9 : 1;
+    while (left-- > 0 && this.queue.length) {
+      const q = this.queue[0], part = q.parts[q.step], gone = this.bank.get(q.s) !== q.b;
+      if (!gone) q.made[q.step] = part ? this.texture(part, [1, 0, 2][q.step]) : null;
+      part?.close?.(); q.step++;
+      if (gone) { q.parts.slice(q.step).forEach((x) => x?.close?.()); q.made.forEach((t) => t && this.gl.deleteTexture(t)); this.queue.shift(); q.b.busy.delete(q.i); }
+      else if (q.step === 3) { q.b.keys[q.i] = { c: q.made[0], d: q.made[1], k: q.made[2] }; if (!q.b.at) q.b.at = performance.now(); this.queue.shift(); q.b.busy.delete(q.i); }
     }
   }
   /** Draw scene `a`, or a dissolve from `a` to `b`. Returns false while nothing is ready yet. */
@@ -176,6 +189,7 @@ export class SceneEngine {
     this.dt = dt;
     this.calm = look.calm;
     this.resize(dt);
+    this.feed();
     let one = this.view(a, look, () => this.c1), two = b && mix > 1e-3 ? this.view(b, look, () => this.c2) : false;
     const got = [];
     if (!one && !two) return false;
@@ -205,10 +219,8 @@ export class SceneEngine {
     this.gl.getExtension("WEBGL_lose_context")?.loseContext();
   }
   resize(dt) {
-    if (this.painted && this.quality === 1) {
-      this.slow = dt > 0.07 ? this.slow + 1 : Math.max(0, this.slow - 0.5);
-      if (this.slow > 90) this.quality = 0.75;
-    }
+    // if the device cannot keep up over a longer stretch, draw slightly fewer pixels, once
+    if (this.painted && dt < 0.2) { this.pace += (dt * 1e3 - this.pace) * 0.03; this.slow = this.pace > 30 ? this.slow + 1 : 0; if (this.slow > 80 && this.quality === 1) { this.quality = 0.75; this.slow = 0; } }
     const r = Math.min(devicePixelRatio || 1, 2) * this.quality, W = Math.round(this.canvas.clientWidth * r), H = Math.round(this.canvas.clientHeight * r), key = `${W}x${H}`;
     if (key === this.size || !W || !H) return;
     this.size = key;
@@ -253,7 +265,7 @@ export class SceneEngine {
     bank.off += ((this.calm ? clamp(near - u, -0.7 * step, 0.7 * step) : 0) - bank.off) * (1 - Math.exp(-4 * this.dt));
     u = clamp(u + bank.off);
     let x = u * (n - 1), lo = ready.filter((i) => i <= x).pop() ?? -1, hi = ready.find((i) => i >= x) ?? -1, held = 0;
-    if (lo < 0 || hi < 0 || hi - lo > 2) { lo = hi = pick(x); x = lo; u = lo * step; held = 1; } // neighbours still loading: show the nearest picture as it is, never a stretched one
+    if (lo < 0 || hi < 0 || hi - lo > (this.calm ? 2 : COARSE + 1)) { lo = hi = pick(x); x = lo; u = lo * step; held = 1; } // neighbours still loading: show the nearest picture as it is, never a stretched one
     const cam = cameraAt(s, u), k = held ? 0 : SWAY[s] * 0.6 * (1 - look.settle), sx = look.mx * k + Math.sin(look.t * 0.45) * k * 0.3, sy = look.my * k * 0.5 + Math.sin(look.t * 0.33 + 1) * k * 0.16;
     const p = cam.p.map((v, i) => v + cam.x[i] * sx + cam.y[i] * sy);
     const full = Math.tan(S.fov / 2), { side, tall } = SETS[this.folder], a = this.W / this.H, mx = side * 0.94, my = tall * 0.94, mid = shift(s, u, side);
@@ -335,10 +347,11 @@ const params = (gl, min, mag) => {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 };
-const image = async (src) => {
-  const i = new Image();
-  i.src = src;
-  await i.decode();
+const picture = async (blob) => {
+  try { return await createImageBitmap(blob, { premultiplyAlpha: "none", colorSpaceConversion: "none" }); } catch { /* older browsers */ }
+  const i = new Image(), url = URL.createObjectURL(blob);
+  i.src = url;
+  try { await i.decode(); } finally { URL.revokeObjectURL(url); }
   return i;
 };
 function program(gl, vs, fs) {

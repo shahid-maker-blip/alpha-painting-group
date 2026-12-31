@@ -38,3 +38,6 @@ dialog{border:0;padding:0;border-radius:12px;overflow:hidden;max-width:min(1000p
 #foot,nav.open{opacity:.999}
 /* once the 3D scene runs, the still picture behind it is not needed */
 .live #stage{background:#0f2433}
+/* phones: the scene keeps one fixed size, so the sliding address bar never makes it rebuild */
+@media(max-width:860px){#stage{inset:var(--h) 0 auto;height:calc(100vh - var(--h));height:calc(100lvh - var(--h))}}
+#shade{will-change:opacity}
